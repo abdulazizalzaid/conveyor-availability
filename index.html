@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conveyor Availability Analyzer</title>
+<meta name="claude:search" content="A student maintenance-engineering web tool that reads a conveyor failure log from Excel and calculates MTBF, MTTR and availability. The visitor can use the built-in sample log or upload their own file, then see a Pareto of downtime by part, advice for the worst parts, a monthly downtime chart and what-if sliders. It looks like a clean lab dashboard under a deep green header.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm and practical, a lab tool a maintenance engineer would trust
+   IDEA: the maintenance office's monthly availability sheet, made live
+   PICTURE: the big availability figure with its gauge, then the Pareto bars
+   COLOUR and TYPE: deep green field, white, lime-white accent, coral for trouble; Inter Tight + Inter
+   LAYOUT: green header band, settings column on the left, results on the right, stacked on phones */
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f5,#0e1513);--card:light-dark(#ffffff,#16201d);--ink:light-dark(#14161a,#e8eee9);--muted:light-dark(#5b6670,#a3b2aa);--line:light-dark(#dde4e0,#2a3833);--green:#00463c;--acc:light-dark(#00695a,#7fd1b9);--lime:#e6f5c8;--coral:#e8553e;--soft:light-dark(#e9f1ed,#1d2a26)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h2{font:700 21px/1.2 "Inter Tight",Inter,sans-serif;margin:0 0 14px}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hdr{background:var(--green);color:#fff;padding:clamp(22px,3.2vw,38px) max(5vw,16px)}
+.hdr-in{max-width:1240px;margin:0 auto}
+.kicker{margin:0 0 8px;color:var(--lime);font-size:14px;font-weight:500}
+h1{margin:0;font:700 clamp(30px,4.2vw,46px)/1.05 "Inter Tight",Inter,sans-serif;text-wrap:balance}
+.lead{margin:12px 0 0;max-width:68ch;color:#d5e6df}
+</style>
+<header class="hdr">
+  <div class="hdr-in">
+    <p class="kicker">IE 490 Maintenance Engineering · King Saud University · Lab Work Assignment</p>
+    <h1>Conveyor Availability Analyzer</h1>
+    <p class="lead">Upload the failure log of the conveyor from Excel. The tool calculates MTBF, MTTR and availability by itself, finds the part that causes the most downtime, and gives maintenance advice.</p>
+  </div>
+</header>
+
+<style>
+.wrap{max-width:1240px;margin:0 auto;padding:24px max(5vw,16px) 40px;display:grid;grid-template-columns:300px minmax(0,1fr);gap:24px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+.panel{position:sticky;top:16px;display:grid;gap:16px}
+label{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+input[type=number]{width:100%;font:16px Inter,sans-serif;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);min-height:44px}
+input:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.drop{display:grid;place-items:center;text-align:center;gap:4px;padding:18px 12px;border:2px dashed var(--line);border-radius:10px;cursor:pointer;font-size:14px;color:var(--muted)}
+.drop:hover,.drop.over{border-color:var(--acc);background:var(--soft)}
+.drop strong{color:var(--ink);font-size:15px}
+.drop input{position:absolute;width:1px;height:1px;opacity:0}
+.btn{width:100%;min-height:44px;border:1px solid var(--acc);background:transparent;color:var(--acc);font:600 15px Inter,sans-serif;border-radius:8px;cursor:pointer}
+.btn:hover{background:var(--soft)}
+.src{font-size:14px;color:var(--muted);margin:0}
+.src b{color:var(--ink)}
+.cols{font-size:14px;color:var(--muted);margin:0}
+.cols code{background:var(--soft);color:var(--ink);padding:1px 6px;border-radius:4px;white-space:nowrap;font-size:13px}
+.err{display:none;border:1px solid var(--coral);background:light-dark(#fdeeea,#3a1d17);color:light-dark(#8c2a1a,#ffb4a6);border-radius:10px;padding:14px 16px;margin-bottom:20px}
+.err.show{display:block}
+.results{display:grid;gap:20px}
+@media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}.panel{position:static}}
+</style>
+<div class="wrap">
+  <aside class="panel">
+    <div class="card">
+      <h2>Settings</h2>
+      <div style="display:grid;gap:14px">
+        <div><label for="hours">Operating hours per day</label><input id="hours" type="number" min="1" max="24" step="0.5" value="16"></div>
+        <div><label for="days">Working days in the log period</label><input id="days" type="number" min="1" max="366" step="1" value="312"></div>
+      </div>
+    </div>
+    <div class="card" style="display:grid;gap:12px">
+      <h2 style="margin:0">Failure log</h2>
+      <label class="drop" id="drop" for="file">
+        <strong>Upload Excel file</strong>
+        <span>.xlsx, .xls or .csv, or drop it here</span>
+        <input id="file" type="file" accept=".xlsx,.xls,.csv">
+      </label>
+      <button class="btn" id="useSample" type="button">Use the sample log</button>
+      <p class="src" id="src"></p>
+      <p class="cols">The file needs these columns: <code>Date</code> <code>Part</code> <code>Repair Time (h)</code>. One row is one failure.</p>
+    </div>
+  </aside>
+
+  <section>
+    <div class="err" id="err" role="alert"></div>
+    <div class="results" id="results">
+
+<style>
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:24px;align-items:center}
+.big{font:700 clamp(46px,7vw,72px)/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em}
+.pill{display:inline-block;margin-top:10px;padding:4px 12px;border-radius:99px;font-size:14px;font-weight:600;background:var(--soft);color:var(--acc)}
+.pill.bad{background:light-dark(#fdeeea,#3a1d17);color:var(--coral)}
+.gauge{margin-top:16px;height:12px;border-radius:99px;background:var(--soft);position:relative;overflow:hidden}
+.gauge span{position:absolute;inset:0 auto 0 0;background:var(--acc);border-radius:99px;transition:width .5s}
+.scale{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:4px}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tile{background:var(--card);padding:12px 14px}
+.tile small{display:block;font-size:13px;color:var(--muted)}
+.tile b{font:600 20px/1.3 "Inter Tight",Inter,sans-serif;white-space:nowrap}
+@media(max-width:700px){.top{grid-template-columns:minmax(0,1fr)}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+      <div class="card">
+        <h2>1. Conveyor Availability</h2>
+        <div class="top">
+          <div>
+            <div class="big num" id="aBig">-</div>
+            <div class="pill" id="status">-</div>
+            <div class="gauge"><span id="gauge" style="width:0"></span></div>
+            <div class="scale"><span>90%</span><span>95%</span><span>100%</span></div>
+          </div>
+          <div class="tiles num" id="tiles"></div>
+        </div>
+      </div>
+
+<style>
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{font-weight:600;color:var(--muted);font-size:13px;white-space:normal;vertical-align:bottom;line-height:1.3}
+th:first-child,td:first-child{text-align:left}
+tbody tr:first-child td{font-weight:600}
+.bars{display:grid;gap:10px;margin-top:18px}
+.bar{display:grid;grid-template-columns:130px minmax(0,1fr) 110px;gap:12px;align-items:center;font-size:14px}
+.bar .t{height:22px;background:var(--soft);border-radius:4px;overflow:hidden}
+.bar .t i{display:block;height:100%;background:var(--acc);border-radius:4px}
+.bar:first-child .t i{background:var(--coral)}
+.bar em{font-style:normal;text-align:right;color:var(--muted);white-space:nowrap}
+@media(max-width:520px){.bar{grid-template-columns:90px minmax(0,1fr) 72px}}
+</style>
+      <div class="card">
+        <h2>2. Which Part Causes the Most Downtime? (Pareto)</h2>
+        <div class="scroll"><table class="num"><thead><tr><th>Part</th><th>Failures</th><th>Downtime (h)</th><th>MTTR (h)</th><th>MTBF (h)</th><th>Share (%)</th><th>Cumulative (%)</th><th>A if this part never fails (%)</th></tr></thead><tbody id="paretoBody"></tbody></table></div>
+        <div class="bars" id="paretoBars"></div>
+      </div>
+
+<style>
+.advice{display:grid;gap:12px}
+.adv{border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.adv h3{margin:0 0 6px;font:600 17px/1.3 "Inter Tight",Inter,sans-serif}
+.adv h3 span{font:500 14px Inter,sans-serif;color:var(--muted);margin-left:6px}
+.adv p{margin:2px 0;font-size:15px}
+.adv p b{font-weight:600}
+</style>
+      <div class="card">
+        <h2>3. Main Problems and Advice</h2>
+        <div class="advice" id="advice"></div>
+      </div>
+
+<style>
+.months{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;align-items:end;height:200px;border-bottom:1px solid var(--line);padding-top:22px}
+.mcol{position:relative;height:100%;display:flex;align-items:flex-end}
+.mcol i{display:block;width:100%;background:var(--acc);border-radius:4px 4px 0 0}
+.mcol.max i{background:var(--coral)}
+.mcol b{position:absolute;left:0;right:0;text-align:center;font-size:12px;font-weight:500;color:var(--muted)}
+.mlab{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;font-size:12px;color:var(--muted);text-align:center;margin-top:6px}
+.cap{font-size:14px;color:var(--muted);margin:10px 0 0}
+</style>
+      <div class="card">
+        <h2>4. Downtime per Month</h2>
+        <div class="months num" id="months"></div>
+        <div class="mlab" id="mlab"></div>
+        <p class="cap" id="mcap"></p>
+      </div>
+
+<style>
+.sl{display:grid;gap:18px;margin-bottom:18px}
+.sl label{display:flex;justify-content:space-between;gap:12px}
+.sl output{font-weight:600;color:var(--acc)}
+input[type=range]{width:100%;accent-color:var(--green);min-height:32px}
+.whatif{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.wi{border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.wi small{display:block;font-size:13px;color:var(--muted)}
+.wi b{font:700 28px/1.2 "Inter Tight",Inter,sans-serif}
+.wi em{display:block;font-style:normal;font-size:14px;font-weight:600;color:var(--acc)}
+</style>
+      <div class="card">
+        <h2>5. What If We Improve Maintenance?</h2>
+        <div class="sl">
+          <div><label for="cut">Make repairs faster by <output id="cutOut">25%</output></label><input id="cut" type="range" min="0" max="75" value="25"></div>
+          <div><label for="fewer">Reduce the number of failures by <output id="fewerOut">0%</output></label><input id="fewer" type="range" min="0" max="75" value="0"></div>
+        </div>
+        <div class="whatif num">
+          <div class="wi"><small>New availability</small><b id="newA">-</b><em id="newAd"></em></div>
+          <div class="wi"><small>New downtime</small><b id="newD">-</b><em id="newDd"></em></div>
+        </div>
+      </div>
+
+<style>
+details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+</style>
+      <details class="card">
+        <summary>Show the failure log</summary>
+        <div class="scroll"><table class="num"><thead><tr><th>Date</th><th>Part</th><th style="text-align:left">Problem</th><th>Repair Time (h)</th></tr></thead><tbody id="logBody"></tbody></table></div>
+      </details>
+    </div>
+  </section>
+</div>
+
+<style>
+.foot{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 32px;color:var(--muted);font-size:14px}
+</style>
+<p class="foot">The tool runs completely in your browser. Uploaded files are not sent anywhere. The sample log is example data prepared by the group for testing.</p>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+{
+// ---------- Sample failure log (2025): date, part, problem, repair time in hours ----------
+const SAMPLE = [
+  ["2025-01-12", "Belt", "Belt misalignment, rubbing the frame", 1.0],
+  ["2025-01-28", "Rollers", "Carrying roller bearing seized", 5.5],
+  ["2025-02-17", "Photo-eye sensor", "Dirty sensor lens, false stop", 0.5],
+  ["2025-03-04", "Drive motor", "Motor overload trip", 1.5],
+  ["2025-03-23", "Belt", "Belt splice opened", 6.0],
+  ["2025-04-09", "Belt", "Belt misalignment, rubbing the frame", 1.5],
+  ["2025-04-29", "Rollers", "Carrying roller bearing seized", 6.0],
+  ["2025-05-18", "Drive motor", "Motor overload trip", 2.0],
+  ["2025-06-03", "Photo-eye sensor", "Sensor out of position", 1.0],
+  ["2025-06-22", "Gearbox", "Oil leak and gear wear, gearbox replaced", 11.0],
+  ["2025-07-08", "Belt", "Belt misalignment, rubbing the frame", 1.0],
+  ["2025-07-27", "Drive motor", "Motor overheated and burned, motor replaced", 9.0],
+  ["2025-08-12", "Rollers", "Return roller bearing seized", 7.0],
+  ["2025-08-31", "Photo-eye sensor", "Dirty sensor lens, false stop", 0.5],
+  ["2025-09-16", "Belt", "Belt misalignment, rubbing the frame", 2.0],
+  ["2025-10-05", "Drive motor", "Motor overload trip", 1.5],
+  ["2025-10-21", "Belt", "Belt splice opened", 7.5],
+  ["2025-11-09", "Rollers", "Carrying roller bearing seized", 6.5],
+  ["2025-11-25", "Photo-eye sensor", "Sensor cable damaged", 1.0],
+  ["2025-12-14", "Belt", "Belt misalignment, rubbing the frame", 1.5],
+];
+
+// ---------- Advice for each part of the conveyor ----------
+const ADVICE = {
+  "Belt": "Check the belt tracking at the start of every shift and keep a splice kit ready.",
+  "Rollers": "Keep 4 to 6 spare rollers next to the conveyor and grease the bearings on a fixed plan.",
+  "Drive motor": "Check the motor current and temperature every week and keep one spare motor.",
+  "Gearbox": "Check the gearbox oil every month and change it on time.",
+  "Photo-eye sensor": "Clean the sensor lens every shift and fix the sensor bracket well.",
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+let log = [];          // the failure log: {date, part, problem, hours}
+let result = null;     // results of the last analysis (used by the what-if sliders)
+
+function getStatus(a) {
+  // Give a simple level for the availability
+  if (a >= 0.99) return "Excellent";
+  else if (a >= 0.97) return "Good";
+  else if (a >= 0.90) return "Fair - needs improvement";
+  else return "Poor - action needed now";
+}
+
+// Turn a cell value into {year, month}. Excel can give a date, a number or text.
+function toYearMonth(v) {
+  if (v instanceof Date && !isNaN(v)) return { y: v.getFullYear(), m: v.getMonth() };
+  if (typeof v === "number") {                       // Excel serial date
+    const d = new Date(Math.round((v - 25569) * 86400000));
+    return { y: d.getUTCFullYear(), m: d.getUTCMonth() };
+  }
+  const s = String(v).trim();
+  let k = s.match(/^(\d{4})[-/.](\d{1,2})/);         // 2025-01-12
+  if (k) return { y: +k[1], m: +k[2] - 1 };
+  k = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/); // 12/01/2025 (day first)
+  if (k) return { y: +k[3], m: +k[2] - 1 };
+  const d = new Date(s);
+  return isNaN(d) ? null : { y: d.getFullYear(), m: d.getMonth() };
+}
+
+function showError(msg) {
+  $("err").innerHTML = msg;
+  $("err").classList.add("show");
+  $("results").style.display = "none";
+}
+function clearError() {
+  $("err").classList.remove("show");
+  $("results").style.display = "";
+}
+
+// ---------- 1) Inputs: sample log or uploaded file ----------
+function useSample() {
+  log = SAMPLE.map(([date, part, problem, hours]) => ({ date, part, problem, hours }));
+  $("src").innerHTML = "Using: <b>sample log 2025</b> (" + log.length + " failures)";
+  $("file").value = "";
+  analyze();
+}
+
+async function readFile(file) {
+  if (!window.XLSX) {
+    showError("The Excel reader did not load. Check the internet connection and open the page again.");
+    return;
+  }
+  try {
+    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+    const norm = (s) => String(s).trim().toLowerCase();
+    const needed = ["date", "part", "repair time (h)"];
+    // Use the first sheet that has the three columns we need
+    for (const name of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: null });
+      if (!rows.length) continue;
+      const keys = {};
+      Object.keys(rows[0]).forEach((k) => { keys[norm(k)] = k; });
+      if (!needed.every((c) => c in keys)) continue;
+      const pk = Object.keys(rows[0]).find((k) => norm(k) === "problem");
+      let removed = 0;
+      log = [];
+      for (const r of rows) {
+        const date = r[keys["date"]], part = r[keys["part"]], hours = Number(r[keys["repair time (h)"]]);
+        // Remove empty rows and rows without a valid repair time
+        if (date == null || part == null || String(part).trim() === "" || r[keys["repair time (h)"]] == null || isNaN(hours)) { removed++; continue; }
+        log.push({ date, part: String(part).trim(), problem: pk ? (r[pk] ?? "") : "", hours });
+      }
+      $("src").innerHTML = "Using: <b>" + esc(file.name) + "</b>, sheet <b>" + esc(name) + "</b> (" + log.length + " failures" + (removed ? ", " + removed + " empty or wrong rows removed" : "") + ")";
+      analyze();
+      return;
+    }
+    showError("The file must have columns named <b>Date</b>, <b>Part</b> and <b>Repair Time (h)</b>. No sheet in <b>" + esc(file.name) + "</b> has all three.");
+    $("src").textContent = "";
+  } catch (e) {
+    showError("This file could not be read. Please upload an Excel (.xlsx, .xls) or .csv file.");
+  }
+}
+
+// ---------- 2) Calculations ----------
+function analyze() {
+  const hoursDay = Number($("hours").value), days = Number($("days").value);
+  if (!(hoursDay >= 1 && hoursDay <= 24) || !(days >= 1 && days <= 366)) {
+    showError("Operating hours per day must be between 1 and 24, and working days between 1 and 366.");
+    return;
+  }
+  const T = hoursDay * days;                              // planned operating hours
+  const N = log.length;                                   // number of failures
+  const D = log.reduce((sum, r) => sum + r.hours, 0);     // total downtime
+  if (N === 0 || D >= T) {
+    showError("Check the file and the settings: no failures found, or downtime is more than the operating time.");
+    return;
+  }
+  clearError();
+
+  const uptime = T - D;
+  const mttr = D / N;
+  const mtbf = uptime / N;
+  const lam = 1 / mtbf;
+  const A = mtbf / (mtbf + mttr);
+
+  // ---------- 3) Analysis for each part ----------
+  const byPart = {};
+  for (const r of log) {
+    byPart[r.part] = byPart[r.part] || { part: r.part, failures: 0, downtime: 0 };
+    byPart[r.part].failures += 1;
+    byPart[r.part].downtime += r.hours;
+  }
+  const parts = Object.values(byPart).sort((a, b) => b.downtime - a.downtime);
+  let cum = 0;
+  for (const p of parts) {
+    p.mttr = p.downtime / p.failures;
+    p.mtbf = uptime / p.failures;
+    p.share = p.downtime / D * 100;
+    cum += p.share;
+    p.cum = cum;
+    p.aFixed = (T - (D - p.downtime)) / T * 100;
+  }
+
+  result = { T, N, D, A, mttr };
+  showResults({ T, N, D, uptime, mttr, mtbf, lam, A, parts });
+  whatIf();
+}
+
+// ---------- Show the results on the page ----------
+function showResults(r) {
+  $("aBig").textContent = (r.A * 100).toFixed(2) + " %";
+  const st = getStatus(r.A);
+  $("status").textContent = "Status: " + st;
+  $("status").className = "pill" + (r.A < 0.97 ? " bad" : "");
+  $("gauge").style.width = Math.max(0, Math.min(100, (r.A * 100 - 90) * 10)) + "%";
+
+  const tiles = [
+    ["MTBF", r.mtbf.toFixed(1) + " h"], ["MTTR", r.mttr.toFixed(3) + " h"], ["Failure rate (λ)", r.lam.toFixed(5) + " /h"],
+    ["Number of failures", r.N], ["Total downtime", r.D.toFixed(1) + " h"], ["Uptime", r.uptime.toFixed(1) + " h"],
+  ];
+  $("tiles").innerHTML = tiles.map(([k, v]) => `<div class="tile"><small>${k}</small><b>${v}</b></div>`).join("");
+
+  // Pareto table and bars
+  $("paretoBody").innerHTML = r.parts.map((p) => `<tr><td>${esc(p.part)}</td><td>${p.failures}</td><td>${p.downtime.toFixed(2)}</td><td>${p.mttr.toFixed(2)}</td><td>${p.mtbf.toFixed(2)}</td><td>${p.share.toFixed(2)}</td><td>${p.cum.toFixed(2)}</td><td>${p.aFixed.toFixed(2)}</td></tr>`).join("");
+  const maxD = r.parts[0].downtime;
+  $("paretoBars").innerHTML = r.parts.map((p) => `<div class="bar"><span>${esc(p.part)}</span><span class="t"><i style="width:${(p.downtime / maxD * 100).toFixed(1)}%"></i></span><em>${p.downtime.toFixed(1)} h · ${p.share.toFixed(0)}%</em></div>`).join("");
+
+  // ---------- 4) Diagnosis and advice for the top 3 parts ----------
+  const avgFailures = r.N / r.parts.length;          // average number of failures per part
+  $("advice").innerHTML = r.parts.slice(0, 3).map((p) => {
+    const slow = p.mttr > r.mttr;
+    const often = p.failures > avgFailures;
+    let problem;
+    if (slow && often) problem = "It fails often and the repairs are slow.";
+    else if (slow) problem = `Repairs are slow: ${p.mttr.toFixed(2)} h per repair, the average is ${r.mttr.toFixed(3)} h.`;
+    else if (often) problem = `It fails often: ${p.failures} failures, the average is ${avgFailures.toFixed(0)} per part.`;
+    else problem = "Failures and repair time are both close to the average.";
+    const advice = ADVICE[p.part] || "Study the cause of this failure and add a check to the PM plan.";
+    return `<div class="adv"><h3>${esc(p.part)}<span>${p.share.toFixed(1)}% of all downtime</span></h3>
+      <p><b>Problem:</b> ${esc(problem)}</p><p><b>Advice:</b> ${esc(advice)}</p>
+      <p>If this part never fails, availability goes up to <b>${p.aFixed.toFixed(2)}%</b>.</p></div>`;
+  }).join("");
+
+  // ---------- 5) Monthly trend ----------
+  const monthly = {};
+  let noDate = 0;
+  for (const row of log) {
+    const ym = toYearMonth(row.date);
+    if (!ym) { noDate++; continue; }
+    const key = ym.y + "-" + String(ym.m + 1).padStart(2, "0");
+    monthly[key] = (monthly[key] || 0) + row.hours;
+  }
+  const keys = Object.keys(monthly).sort();
+  const maxM = Math.max(...keys.map((k) => monthly[k]));
+  const oneYear = new Set(keys.map((k) => k.slice(0, 4))).size === 1;
+  $("months").innerHTML = keys.map((k) => {
+    const h = monthly[k] / maxM * 100;
+    return `<div class="mcol${monthly[k] === maxM ? " max" : ""}"><b style="bottom:calc(${h}% + 4px)">${monthly[k].toFixed(1)}</b><i style="height:${h}%"></i></div>`;
+  }).join("");
+  $("mlab").innerHTML = keys.map((k) => `<span>${MONTHS[+k.slice(5) - 1]}${oneYear ? "" : " " + k.slice(2, 4)}</span>`).join("");
+  const worst = keys.find((k) => monthly[k] === maxM);
+  $("mcap").textContent = keys.length
+    ? `Downtime in hours. Worst month: ${MONTHS[+worst.slice(5) - 1]} ${worst.slice(0, 4)} with ${maxM.toFixed(1)} h.` + (noDate ? ` ${noDate} rows had no readable date.` : "")
+    : "No readable dates in the file.";
+
+  // The failure log itself
+  $("logBody").innerHTML = log.map((row) => {
+    const ym = toYearMonth(row.date);
+    const d = row.date instanceof Date ? row.date.toLocaleDateString("en-CA") : String(row.date).slice(0, 10);
+    return `<tr><td>${esc(ym ? d : row.date)}</td><td>${esc(row.part)}</td><td style="text-align:left;white-space:normal">${esc(row.problem)}</td><td>${row.hours.toFixed(1)}</td></tr>`;
+  }).join("");
+}
+
+// ---------- 6) What if we improve maintenance? ----------
+function whatIf() {
+  const cut = Number($("cut").value), fewer = Number($("fewer").value);
+  $("cutOut").textContent = cut + "%";
+  $("fewerOut").textContent = fewer + "%";
+  if (!result) return;
+  const { T, D, A } = result;
+  const newD = D * (1 - cut / 100) * (1 - fewer / 100);
+  const newA = (T - newD) / T;
+  const sign = (x, d) => (x >= 0 ? "+" : "") + x.toFixed(d);
+  $("newA").textContent = (newA * 100).toFixed(2) + " %";
+  $("newAd").textContent = sign((newA - A) * 100, 2) + " % compared with now";
+  $("newD").textContent = newD.toFixed(1) + " h";
+  $("newDd").textContent = sign(newD - D, 1) + " h compared with now";
+}
+
+// ---------- Events ----------
+$("useSample").addEventListener("click", useSample);
+$("file").addEventListener("change", (e) => { if (e.target.files[0]) readFile(e.target.files[0]); });
+$("hours").addEventListener("input", analyze);
+$("days").addEventListener("input", analyze);
+$("cut").addEventListener("input", whatIf);
+$("fewer").addEventListener("input", whatIf);
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]); });
+
+useSample();
+}
+</script>
+</body>
+</html>
